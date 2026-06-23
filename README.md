@@ -43,6 +43,15 @@ Colunas aceitas na planilha:
 Tambem da para baixar um modelo pronto pela UI ou pelo endpoint
 `GET /recommendation/batch/template`.
 
+## Logs de pesquisa
+
+Toda pesquisa gera um arquivo `.txt` em `logs/` com data e horario brasileiro no
+nome, por exemplo `23-06-2026_14-30-05_recommendation_honda.txt`.
+
+O log registra os parametros da busca, metricas, fonte dos dados e, para cada
+anuncio analisado, de onde vieram preco, km, ano, cidade/UF e URL do anuncio.
+Essa pasta e ignorada pelo git porque contem artefatos locais de execucao.
+
 ## Como o bloqueio anti-bot é resolvido
 
 A Webmotors fica atrás do **PerimeterX**. `curl`/`fetch` puro com cookie
