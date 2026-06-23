@@ -8,6 +8,7 @@ from functools import lru_cache
 from pydantic import BaseModel, Field
 from typing import Any
 from io import BytesIO
+from datetime import timezone, timedelta
 import json
 import os
 import re
@@ -39,6 +40,9 @@ app = FastAPI(title="LM Mobilidade - Webmotors")
 STATIC_DIR = BASE_DIR / "static"
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+LOG_DIR = BASE_DIR / "logs"
+BR_TZ = timezone(timedelta(hours=-3), name="America/Sao_Paulo")
 
 
 class RecommendationRequest(BaseModel):
@@ -208,6 +212,88 @@ def calcular_medias(anuncios, *, campo_preco="preco", campo_km="km"):
         "media_preco": round(sum(precos) / len(precos), 2) if precos else None,
         "media_km": round(sum(kms) / len(kms), 2) if kms else None,
     }
+
+
+def _br_now():
+    from datetime import datetime
+
+    return datetime.now(BR_TZ)
+
+
+def _safe_filename_part(value: str) -> str:
+    text = _normalize_text(value).replace(" ", "-")
+    text = re.sub(r"[^a-z0-9_-]+", "", text)
+    return text[:60] or "pesquisa"
+
+
+def _format_log_value(value: Any) -> str:
+    if value is None or value == "":
+        return "-"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _write_search_log(
+    *,
+    kind: str,
+    busca: dict[str, Any],
+    metricas: dict[str, Any] | None = None,
+    anuncios: list[dict[str, Any]] | None = None,
+    source: str = "Webmotors",
+    details: list[str] | None = None,
+) -> Path:
+    now = _br_now()
+    LOG_DIR.mkdir(exist_ok=True)
+    filename = (
+        f"{now.strftime('%d-%m-%Y_%H-%M-%S')}_"
+        f"{_safe_filename_part(kind)}_"
+        f"{_safe_filename_part(str(busca.get('marca') or busca.get('arquivo') or 'pesquisa'))}.txt"
+    )
+    path = LOG_DIR / filename
+    lines = [
+        "LOG DE PESQUISA - LM Mobilidade",
+        f"Data: {now.strftime('%d-%m-%Y')}",
+        f"Horario: {now.strftime('%H:%M:%S')} (America/Sao_Paulo)",
+        f"Tipo: {kind}",
+        f"Fonte principal: {source}",
+        "",
+        "PARAMETROS DA BUSCA",
+    ]
+    for key, value in busca.items():
+        lines.append(f"- {key}: {_format_log_value(value)}")
+
+    if metricas:
+        lines.extend(["", "METRICAS"])
+        for key, value in metricas.items():
+            lines.append(f"- {key}: {_format_log_value(value)}")
+
+    if details:
+        lines.extend(["", "DETALHES"])
+        lines.extend(f"- {item}" for item in details)
+
+    if anuncios is not None:
+        lines.extend(["", "ANUNCIOS / DADOS USADOS"])
+        if not anuncios:
+            lines.append("- Nenhum anuncio usado no resultado.")
+        for index, vehicle in enumerate(anuncios, start=1):
+            lines.append(f"Anuncio {index}:")
+            lines.append(f"  Fonte: {source}")
+            lines.append(f"  Titulo: {_format_log_value(vehicle.get('titulo'))}")
+            lines.append(f"  Marca/modelo: {_format_log_value(vehicle.get('marca'))} {_format_log_value(vehicle.get('modelo'))}")
+            lines.append(f"  Versao: {_format_log_value(vehicle.get('versao'))}")
+            lines.append(f"  Preco: {_format_log_value(vehicle.get('preco'))}")
+            lines.append(f"  Km: {_format_log_value(vehicle.get('km'))}")
+            lines.append(f"  Ano modelo: {_format_log_value(vehicle.get('ano_modelo'))}")
+            lines.append(f"  Ano fabricacao: {_format_log_value(vehicle.get('ano_fabricacao'))}")
+            lines.append(f"  Cor: {_format_log_value(vehicle.get('cor'))}")
+            lines.append(f"  Cambio: {_format_log_value(vehicle.get('cambio'))}")
+            lines.append(f"  Localidade: {_format_log_value(vehicle.get('cidade'))} - {_format_log_value(vehicle.get('estado'))}")
+            lines.append(f"  URL/fonte do anuncio: {_format_log_value(vehicle.get('url'))}")
+            lines.append("")
+
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
 
 
 def _validate_year_range(ano_de: int | None, ano_ate: int | None) -> None:
@@ -778,6 +864,13 @@ def _batch_results_workbook(batch: list[tuple[int, RecommendationRequest]]) -> B
         try:
             busca, metricas, _, melhor = _collect_batch_analysis_with_retry(request)
             status = "ok" if melhor else "sem resultado"
+            log_path = _write_search_log(
+                kind=f"batch_linha_{row_number}",
+                busca=busca,
+                metricas=metricas,
+                anuncios=[melhor] if melhor else [],
+                details=[f"Linha de origem no Excel: {row_number}"],
+            )
             sheet.append([
                 row_number,
                 busca["marca"],
@@ -801,13 +894,27 @@ def _batch_results_workbook(batch: list[tuple[int, RecommendationRequest]]) -> B
                 (melhor or {}).get("cidade"),
                 (melhor or {}).get("estado"),
                 (melhor or {}).get("url"),
-                "",
+                f"Log: {log_path}",
             ])
             link_cell = sheet.cell(row=sheet.max_row, column=headers.index("url_anuncio") + 1)
             if link_cell.value:
                 link_cell.hyperlink = link_cell.value
                 link_cell.style = "Hyperlink"
         except Exception as exc:
+            error_log = _write_search_log(
+                kind=f"batch_linha_{row_number}_erro",
+                busca={
+                    "marca": request.marca,
+                    "modelo": request.modelo,
+                    "localidade": request.localidade,
+                    "cor": request.cor,
+                    "ano_de": request.ano_de,
+                    "ano_ate": request.ano_ate,
+                },
+                metricas={"status": "erro"},
+                anuncios=[],
+                details=[f"Linha de origem no Excel: {row_number}", f"Erro: {exc}"],
+            )
             sheet.append([
                 row_number,
                 request.marca,
@@ -831,7 +938,7 @@ def _batch_results_workbook(batch: list[tuple[int, RecommendationRequest]]) -> B
                 None,
                 None,
                 None,
-                str(exc),
+                f"{exc} | Log: {error_log}",
             ])
 
     _autosize_sheet(sheet)
@@ -910,6 +1017,13 @@ def search_vehicle(
             })
 
     medias = calcular_medias(anuncios_extraidos)
+    log_path = _write_search_log(
+        kind="search_vehicle_legado",
+        busca={"marca": marca, "modelo": modelo, "ano": ano, "cor": cor, "localidade": localidade},
+        metricas={"total_anuncios": len(anuncios_extraidos), **medias},
+        anuncios=anuncios_extraidos,
+        source="Tavily snippets filtrados por webmotors.com.br",
+    )
 
     return {
         "marca": marca,
@@ -921,6 +1035,7 @@ def search_vehicle(
         "media_preco": medias["media_preco"],
         "media_km": medias["media_km"],
         "anuncios": anuncios_extraidos,
+        "log_path": str(log_path),
     }
 
 
@@ -963,6 +1078,26 @@ def webmotors_search(
     anuncios = data.get("SearchResults", [])
     anuncios_normalizados = [wm.normalize_detail(it) for it in anuncios]
     medias = calcular_medias(anuncios_normalizados)
+    anuncios_log = [_summarize_vehicle(item) for item in anuncios]
+    log_path = _write_search_log(
+        kind="webmotors_search",
+        busca={
+            "marca": marca,
+            "modelo": modelo,
+            "localidade": localidade,
+            "cor": cor,
+            "ano_de": ano_de,
+            "ano_ate": ano_ate,
+            "page": page,
+            "per_page": per_page,
+        },
+        metricas={
+            "total_disponivel": data.get("Count"),
+            "total_anuncios": len(anuncios),
+            **medias,
+        },
+        anuncios=anuncios_log,
+    )
 
     return {
         "marca": marca,
@@ -978,6 +1113,7 @@ def webmotors_search(
         "media_km": medias["media_km"],
         "anuncios": anuncios,
         "payload_completo": data,
+        "log_path": str(log_path),
     }
 
 
@@ -1012,6 +1148,22 @@ def webmotors_detail(
 
     anuncios_normalizados = [wm.normalize_detail(d) for d in details]
     medias = calcular_medias(anuncios_normalizados)
+    anuncios_log = [_summarize_vehicle(item) for item in details]
+    log_path = _write_search_log(
+        kind="webmotors_detail",
+        busca={
+            "marca": marca,
+            "modelo": modelo,
+            "localidade": localidade,
+            "cor": cor,
+            "ano_de": ano_de,
+            "ano_ate": ano_ate,
+            "pages": pages,
+            "per_page": per_page,
+        },
+        metricas={"total_anuncios": len(details), **medias},
+        anuncios=anuncios_log,
+    )
 
     return {
         "marca": marca,
@@ -1024,6 +1176,7 @@ def webmotors_detail(
         "media_preco": medias["media_preco"],
         "media_km": medias["media_km"],
         "anuncios": details,
+        "log_path": str(log_path),
     }
 
 
@@ -1047,6 +1200,16 @@ def purchase_recommendation(request: RecommendationRequest):
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Erro ao chamar Bedrock Agent: {exc}") from exc
+    log_path = _write_search_log(
+        kind="recommendation",
+        busca=busca,
+        metricas=metricas,
+        anuncios=anuncios,
+        details=[
+            f"Melhor opcao calculada: {(melhor_opcao or {}).get('titulo') or '-'}",
+            f"Resposta Bedrock Agent: {recomendacao}",
+        ],
+    )
 
     return {
         "busca": busca,
@@ -1054,6 +1217,7 @@ def purchase_recommendation(request: RecommendationRequest):
         "melhor_opcao_local": melhor_opcao,
         "recomendacao": recomendacao,
         "anuncios_analisados": anuncios,
+        "log_path": str(log_path),
     }
 
 
@@ -1090,6 +1254,14 @@ def webmotors_detail_by_url(url: str):
         detail = get_webmotors_client().get_detail(url=url)
     except wm.WebmotorsBlocked as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+    vehicle = _summarize_vehicle(detail)
+    _write_search_log(
+        kind="webmotors_detail_by_url",
+        busca={"url": url, "marca": vehicle.get("marca"), "modelo": vehicle.get("modelo")},
+        metricas={},
+        anuncios=[vehicle],
+        details=["Consulta direta de detalhe por URL da Webmotors."],
+    )
     return detail
 
 

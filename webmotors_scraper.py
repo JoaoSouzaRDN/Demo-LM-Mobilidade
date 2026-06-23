@@ -280,6 +280,10 @@ def _mint_session_once(*, headless: bool = False, verbose: bool = True) -> Webmo
             )
             try:
                 page = context.pages[0] if context.pages else context.new_page()
+                try:
+                    page.bring_to_front()
+                except PlaywrightError:
+                    pass
                 page.add_init_script(_STEALTH_JS)
                 page.goto(BASE_URL, wait_until="domcontentloaded")
                 time.sleep(3)

@@ -130,7 +130,7 @@ def test_webmotors_search_200_shape(
     expected_keys = {
         "marca", "modelo", "localidade", "cor", "ano_de", "ano_ate", "page", "total_disponivel",
         "total_anuncios", "media_preco", "media_km", "anuncios",
-        "payload_completo",
+        "payload_completo", "log_path",
     }
     assert expected_keys == set(data.keys())
 
@@ -228,7 +228,7 @@ def test_webmotors_detail_200_shape_and_medias(
     # Top-level keys
     expected_keys = {
         "marca", "modelo", "localidade", "cor", "ano_de", "ano_ate",
-        "total_anuncios", "media_preco", "media_km", "anuncios",
+        "total_anuncios", "media_preco", "media_km", "anuncios", "log_path",
     }
     assert expected_keys == set(data.keys())
 
@@ -658,7 +658,7 @@ def test_search_vehicle_happy_path(
     # Top-level keys from the endpoint
     expected_keys = {
         "marca", "modelo", "ano", "cor", "localidade",
-        "total_anuncios", "media_preco", "media_km", "anuncios",
+        "total_anuncios", "media_preco", "media_km", "anuncios", "log_path",
     }
     assert expected_keys == set(data.keys())
 
