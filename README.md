@@ -75,11 +75,15 @@ Pré-requisitos:
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-Copy-Item .env.example .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 uvicorn vehicle_search:app --reload
 ```
 
 Depois abra `http://localhost:8000/`.
+
+> Se o `.env` ja existir, nao copie o `.env.example` por cima dele. Esse arquivo
+> guarda suas credenciais AWS (`AWS_REGION`, `AWS_ACCESS_KEY_ID`,
+> `AWS_SECRET_ACCESS_KEY`, `BEDROCK_AGENT_ID`, `BEDROCK_AGENT_ALIAS_ID`).
 
 > Se o `Activate.ps1` for bloqueado pela política de execução, rode antes:
 > `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned`
@@ -91,11 +95,15 @@ Depois abra `http://localhost:8000/`.
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env
+[ -f .env ] || cp .env.example .env
 uvicorn vehicle_search:app --reload
 ```
 
 Depois abra `http://localhost:8000/`.
+
+> Se o `.env` ja existir, nao copie o `.env.example` por cima dele. Esse arquivo
+> guarda suas credenciais AWS (`AWS_REGION`, `AWS_ACCESS_KEY_ID`,
+> `AWS_SECRET_ACCESS_KEY`, `BEDROCK_AGENT_ID`, `BEDROCK_AGENT_ALIAS_ID`).
 
 No primeiro request a `/webmotors/*`, o Playwright abre o Chrome para gerar a
 sessão. Depois disso, a API reutiliza a sessão em cache.
