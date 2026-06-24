@@ -503,6 +503,60 @@ def test_batch_recommendation_retries_after_webmotors_403(
     assert calls == {"collect": 2, "remint": 1}
 
 
+def test_recommendation_retry_hard_resets_after_configured_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = vs.RecommendationRequest(marca="Honda", modelo="Civic")
+    calls = {"collect": 0}
+    remints: list[dict[str, bool]] = []
+
+    def fake_collect(received: vs.RecommendationRequest):
+        calls["collect"] += 1
+        if calls["collect"] <= 2:
+            response = requests.Response()
+            response.status_code = 403
+            raise requests.HTTPError("403 Client Error: Forbidden", response=response)
+        return (
+            {
+                "marca": received.marca,
+                "modelo": received.modelo,
+                "localidade": received.localidade,
+                "cor": received.cor,
+                "ano_de": received.ano_de,
+                "ano_ate": received.ano_ate,
+            },
+            {
+                "total_anuncios": 1,
+                "total_anuncios_encontrados_webmotors": 1,
+                "total_ignorados_por_localidade": 0,
+                "media_preco": 90000,
+                "media_km": 50000,
+            },
+            [],
+            {"titulo": "Honda Civic", "url": "https://www.webmotors.com.br/comprar/teste"},
+        )
+
+    class FakeWebmotorsClient:
+        def ensure_session(self, **kwargs):
+            remints.append(kwargs)
+
+    monkeypatch.setattr(vs, "WEBMOTORS_QUERY_ATTEMPTS", 2)
+    monkeypatch.setattr(vs, "_collect_recommendation_analysis", fake_collect)
+    monkeypatch.setattr(vs, "get_webmotors_client", lambda: FakeWebmotorsClient())
+    monkeypatch.setattr(vs.time, "sleep", lambda seconds: None)
+
+    busca, metricas, _, melhor = vs._collect_analysis_with_retry(request)
+
+    assert busca["marca"] == "Honda"
+    assert metricas["total_anuncios"] == 1
+    assert melhor["titulo"] == "Honda Civic"
+    assert calls["collect"] == 3
+    assert remints == [
+        {"force": True, "clear_profile": False},
+        {"force": True, "clear_profile": True},
+    ]
+
+
 # ============================================================================
 # 4. /webmotors/detail_by_url
 # ============================================================================

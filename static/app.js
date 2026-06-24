@@ -14,6 +14,8 @@ const recommendationText = document.querySelector("#recommendation-text");
 const batchResultText = document.querySelector("#batch-result-text");
 const batchDownload = document.querySelector("#batch-download");
 const vehicleList = document.querySelector("#vehicle-list");
+const loadingMessage = loadingState.querySelector("p");
+const defaultLoadingText = loadingMessage.textContent;
 let batchDownloadUrl = "";
 
 const money = new Intl.NumberFormat("pt-BR", {
@@ -68,9 +70,9 @@ function formatKm(value) {
 
 function renderMetrics(metricas) {
   metricsEl.innerHTML = [
-    ["Anúncios", metricas.total_anuncios ?? 0],
-    ["Preço médio", formatMoney(metricas.media_preco)],
-    ["Km médio", formatKm(metricas.media_km)],
+    ["Anuncios", metricas.total_anuncios ?? 0],
+    ["Preco medio", formatMoney(metricas.media_preco)],
+    ["Km medio", formatKm(metricas.media_km)],
   ]
     .map(
       ([label, value]) => `
@@ -106,11 +108,11 @@ function renderVehicles(vehicles) {
       const title = vehicle.titulo || [vehicle.marca, vehicle.modelo, vehicle.versao].filter(Boolean).join(" ");
       const location = [vehicle.cidade, vehicle.estado].filter(Boolean).join(" - ");
       const link = vehicle.url
-        ? `<a class="vehicle-link" href="${vehicle.url}" target="_blank" rel="noreferrer">Abrir anúncio</a>`
+        ? `<a class="vehicle-link" href="${vehicle.url}" target="_blank" rel="noreferrer">Abrir anuncio</a>`
         : "";
       return `
         <article class="vehicle-card">
-          <h3>${title || "Anúncio sem título"}</h3>
+          <h3>${title || "Anuncio sem titulo"}</h3>
           <div class="vehicle-meta">
             <span>${formatMoney(vehicle.preco)}</span>
             <span>${formatKm(vehicle.km)}</span>
@@ -125,24 +127,70 @@ function renderVehicles(vehicles) {
     .join("");
 }
 
+async function readResponse(response) {
+  const contentType = response.headers.get("Content-Type") || "";
+  if (contentType.includes("application/json")) {
+    return response.json();
+  }
+  const text = await response.text();
+  return { detail: text || response.statusText };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function setLoadingMessage(text) {
+  loadingMessage.textContent = text || defaultLoadingText;
+}
+
+function isRetryableSearchError(response, data, error) {
+  const message = String(data?.detail || error?.message || "").toLowerCase();
+  return (
+    [500, 502, 503, 504].includes(response?.status) ||
+    message.includes("webmotors") ||
+    message.includes("internal server error") ||
+    message.includes("403") ||
+    message.includes("401") ||
+    message.includes("bloqueou") ||
+    message.includes("recusou")
+  );
+}
+
+async function requestRecommendation(payload) {
+  const response = await fetch("/recommendation", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await readResponse(response);
+  return { response, data };
+}
+
 async function submitSearch(event) {
   event.preventDefault();
   setState("loading");
   submitButton.disabled = true;
+  setLoadingMessage(defaultLoadingText);
 
   try {
     const payload = buildPayload(new FormData(form));
-    const response = await fetch("/recommendation", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
+    let data = null;
 
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.detail || "Não foi possível gerar a recomendação.");
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const result = await requestRecommendation(payload);
+      data = result.data;
+      if (result.response.ok) {
+        break;
+      }
+      if (attempt < 2 && isRetryableSearchError(result.response, data)) {
+        setLoadingMessage("A Webmotors recusou a primeira tentativa. Reiniciando a busca automaticamente...");
+        await sleep(2500);
+        continue;
+      }
+      throw new Error(data.detail || "Nao foi possivel gerar a recomendacao.");
     }
 
     renderMetrics(data.metricas);
@@ -154,6 +202,7 @@ async function submitSearch(event) {
     setState("error");
   } finally {
     submitButton.disabled = false;
+    setLoadingMessage(defaultLoadingText);
   }
 }
 
@@ -170,7 +219,7 @@ async function submitBatch(event) {
     });
 
     if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
+      const data = await readResponse(response).catch(() => ({}));
       throw new Error(data.detail || "Nao foi possivel processar a planilha.");
     }
 

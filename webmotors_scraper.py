@@ -434,7 +434,10 @@ class WebmotorsClient:
         resp = requests.get(url, headers=self._headers(), timeout=30)
         if resp.status_code in (401, 403) and not _retried:
             # token velho/queimado -> re-minta uma vez e tenta de novo.
-            self.ensure_session(force=True, clear_profile=True)
+            # Na primeira recuperacao, manter o perfil costuma ser mais
+            # estavel do que reiniciar tudo e cair em outro fluxo frio.
+            self.ensure_session(force=True, clear_profile=False)
+            time.sleep(2)
             return self._get(url, _retried=True)
         return resp
 

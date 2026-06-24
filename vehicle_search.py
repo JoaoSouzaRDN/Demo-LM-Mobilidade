@@ -66,6 +66,8 @@ class RecommendationResponse(BaseModel):
 
 BATCH_MAX_ROWS = 20
 BATCH_XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+WEBMOTORS_QUERY_ATTEMPTS = int(os.getenv("WEBMOTORS_QUERY_ATTEMPTS", "2"))
+WEBMOTORS_QUERY_MAX_SECONDS = int(os.getenv("WEBMOTORS_QUERY_MAX_SECONDS", "90"))
 
 
 # Tavily é lazy: o app sobe mesmo sem a key (os endpoints /webmotors não
@@ -299,6 +301,10 @@ def _write_search_log(
 def _validate_year_range(ano_de: int | None, ano_ate: int | None) -> None:
     if ano_de is not None and ano_ate is not None and ano_de > ano_ate:
         raise HTTPException(status_code=400, detail="ano_de não pode ser maior que ano_ate")
+
+
+def _webmotors_error(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=502, detail=f"Erro ao consultar Webmotors: {exc}")
 
 
 def _build_webmotors_extra(
@@ -807,23 +813,70 @@ def _is_retryable_webmotors_error(exc: Exception) -> bool:
     return "401 client error" in message or "403 client error" in message
 
 
-def _collect_batch_analysis_with_retry(
+def _clear_webmotors_client_cache() -> None:
+    cache_clear = getattr(get_webmotors_client, "cache_clear", None)
+    if callable(cache_clear):
+        cache_clear()
+
+
+def _refresh_webmotors_session(*, clear_profile: bool) -> None:
+    if clear_profile:
+        _clear_webmotors_client_cache()
+    get_webmotors_client().ensure_session(force=True, clear_profile=clear_profile)
+
+
+def _collect_analysis_with_retry(
     request: RecommendationRequest,
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
     last_error: Exception | None = None
-    for attempt in range(1, 5):
+    attempts = max(1, WEBMOTORS_QUERY_ATTEMPTS)
+    started_at = time.monotonic()
+    attempt = 0
+    hard_reset_done = False
+    while True:
+        attempt += 1
         try:
             return _collect_recommendation_analysis(request)
         except Exception as exc:
             if not _is_retryable_webmotors_error(exc):
                 raise
             last_error = exc
-            if attempt == 4:
+            elapsed = time.monotonic() - started_at
+            can_try_configured_retry = attempt < attempts
+            can_try_hard_reset = not hard_reset_done and elapsed < WEBMOTORS_QUERY_MAX_SECONDS
+            if (not can_try_configured_retry and not can_try_hard_reset) or elapsed >= WEBMOTORS_QUERY_MAX_SECONDS:
                 break
-            get_webmotors_client().ensure_session(force=True, clear_profile=True)
-            time.sleep(min(attempt * 2, 6))
+            clear_profile = (not can_try_configured_retry) or attempt >= 2
+            if clear_profile:
+                hard_reset_done = True
+            print(
+                "[webmotors] consulta bloqueada/expirada "
+                f"(tentativa {attempt}, {elapsed:.0f}s). "
+                + (
+                    "Reiniciando perfil/sessao e tentando novamente..."
+                    if clear_profile
+                    else "Renovando sessao e tentando novamente..."
+                ),
+                flush=True,
+            )
+            _refresh_webmotors_session(clear_profile=clear_profile)
+            time.sleep(6 if clear_profile else 4)
     assert last_error is not None
-    raise last_error
+    raise HTTPException(
+        status_code=502,
+        detail=(
+            "A Webmotors bloqueou ou recusou a consulta mesmo apos "
+            f"{attempt} tentativa(s) e ate {WEBMOTORS_QUERY_MAX_SECONDS}s. "
+            "Tente novamente em alguns minutos ou use /webmotors/refresh_session?clear_profile=true. "
+            f"Ultimo erro: {last_error}"
+        ),
+    )
+
+
+def _collect_batch_analysis_with_retry(
+    request: RecommendationRequest,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+    return _collect_analysis_with_retry(request)
 
 
 def _batch_results_workbook(batch: list[tuple[int, RecommendationRequest]]) -> BytesIO:
@@ -1074,6 +1127,8 @@ def webmotors_search(
         )
     except wm.WebmotorsBlocked as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+    except Exception as exc:
+        raise _webmotors_error(exc) from exc
 
     anuncios = data.get("SearchResults", [])
     anuncios_normalizados = [wm.normalize_detail(it) for it in anuncios]
@@ -1145,6 +1200,8 @@ def webmotors_detail(
         )
     except wm.WebmotorsBlocked as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+    except Exception as exc:
+        raise _webmotors_error(exc) from exc
 
     anuncios_normalizados = [wm.normalize_detail(d) for d in details]
     medias = calcular_medias(anuncios_normalizados)
@@ -1184,9 +1241,13 @@ def webmotors_detail(
 def purchase_recommendation(request: RecommendationRequest):
     """Busca anúncios reais, envia o resumo ao Bedrock Agent e retorna a recomendação."""
     try:
-        busca, metricas, anuncios, melhor_opcao = _collect_recommendation_analysis(request)
+        busca, metricas, anuncios, melhor_opcao = _collect_analysis_with_retry(request)
+    except HTTPException:
+        raise
     except wm.WebmotorsBlocked as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+    except Exception as exc:
+        raise _webmotors_error(exc) from exc
     prompt = _build_agent_prompt(
         busca=busca,
         metricas=metricas,
@@ -1254,6 +1315,8 @@ def webmotors_detail_by_url(url: str):
         detail = get_webmotors_client().get_detail(url=url)
     except wm.WebmotorsBlocked as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+    except Exception as exc:
+        raise _webmotors_error(exc) from exc
     vehicle = _summarize_vehicle(detail)
     _write_search_log(
         kind="webmotors_detail_by_url",
