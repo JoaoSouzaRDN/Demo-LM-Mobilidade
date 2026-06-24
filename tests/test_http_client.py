@@ -101,7 +101,7 @@ def test_get_retries_on_403_and_returns_200(
     assert resp.json() == payload
     assert requests_mock.call_count == 2
     # ensure_session(force=True) must have been called exactly once for the remint
-    assert len(remint_calls) == 1
+    assert remint_calls == [{"force": True, "clear_profile": False}]
 
 
 # ---------------------------------------------------------------------------

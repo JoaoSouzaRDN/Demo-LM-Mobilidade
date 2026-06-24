@@ -218,4 +218,17 @@ python webmotors_scraper.py url "https://www.webmotors.com.br/api/detail/car/...
 ## Configuração
 
 Tudo via env (ver `.env.example`): `WEBMOTORS_CHROME_PATH`, `WEBMOTORS_UA`,
-`WEBMOTORS_CACHE`, `WEBMOTORS_PROFILE_DIR`, `WEBMOTORS_SESSION_TTL`.
+`WEBMOTORS_CACHE`, `WEBMOTORS_PROFILE_DIR`, `WEBMOTORS_SESSION_TTL`,
+`WEBMOTORS_MINT_ATTEMPTS`, `WEBMOTORS_QUERY_ATTEMPTS` e
+`WEBMOTORS_QUERY_MAX_SECONDS`.
+
+`WEBMOTORS_QUERY_ATTEMPTS` controla quantas vezes a aplicacao tenta refazer a
+consulta quando a Webmotors retorna 401/403 por cookie/sessao. O padrao
+recomendado e `3`. Se o bloqueio persistir, a aplicacao ainda faz uma
+recuperacao dura final, reiniciando o cliente e limpando o perfil do Chrome.
+`WEBMOTORS_QUERY_MAX_SECONDS` limita o tempo total desse retry. O padrao
+recomendado e `120` segundos.
+
+Na UI, se a primeira chamada ainda retornar erro transitorio da Webmotors, a
+aplicacao reinicia automaticamente a mesma busca uma vez, simulando o refresh
+manual da pagina sem exibir erro imediatamente ao usuario.
